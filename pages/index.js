@@ -19,7 +19,12 @@ const mergeSports = (genres) => {
 
 export default function Home() {
   const [entries, setEntries] = useState([]);
-  const [currentTab, setCurrentTab] = useState("all");
+  const [selectedTabs, setSelectedTabs] = useState([]); // empty = All
+  const [randOpen, setRandOpen] = useState(false);
+  const [randType, setRandType] = useState("Either");
+  const [randGenres, setRandGenres] = useState([]);
+  const [randPeople, setRandPeople] = useState([]);
+  const [randPick, setRandPick] = useState(null);
   const [viewMode, setViewMode] = useState("flat"); // flat | genre | service
   const [layout, setLayout] = useState("tiles"); // tiles | list
   const [filterServices, setFilterServices] = useState([]);
@@ -654,7 +659,7 @@ export default function Home() {
         }
       }
       setSyncStatus("Synced across devices");
-      setCurrentTab(status);
+      setSelectedTabs((prev) => (!prev.length || prev.includes(status) ? prev : [...prev, status]));
       closeSheet();
     } catch (e) {
       console.error(e);
@@ -724,9 +729,9 @@ export default function Home() {
 
   // Watched titles are hidden from All unless shown; a search on All still finds them.
   const mainEntries = showWatched ? visibleEntries : visibleEntries.filter((e) => e.status !== "watched");
-  let filtered = currentTab === "all"
-    ? (searchQuery.trim() ? [...visibleEntries] : [...mainEntries])
-    : visibleEntries.filter((e) => e.status === currentTab);
+  let filtered = selectedTabs.length
+    ? visibleEntries.filter((e) => selectedTabs.includes(e.status))
+    : (searchQuery.trim() ? [...visibleEntries] : [...mainEntries]);
   // Several services or genres can be picked; a title matching any of them shows.
   if (filterServices.length) filtered = filtered.filter((e) => filterServices.includes(e.service));
   if (filterGenres.length) filtered = filtered.filter((e) => (e.genres || []).some(genrePicked));
@@ -761,6 +766,24 @@ export default function Home() {
       return !prev;
     });
   }
+
+  // Randomizer: unwatched titles (Considering or Want to Watch) matching the choices.
+  const randPool = visibleEntries.filter((e) => {
+    if (e.status !== "consider" && e.status !== "want") return false;
+    if (randType !== "Either" && e.type !== randType) return false;
+    const seen = seenBy(e);
+    if (randPeople.some((p) => seen.includes(p))) return false;
+    const eTags = e.tags || [];
+    if (!randPeople.every((p) => eTags.includes(p) || eTags.includes("Family"))) return false;
+    return !randGenres.length || (e.genres || []).some((g) => randGenres.some((r) => g.toLowerCase().includes(r.toLowerCase())));
+  });
+  function rollPick() {
+    const others = randPool.filter((e) => !randPick || e.id !== randPick);
+    const from = others.length ? others : randPool;
+    setRandPick(from.length ? from[Math.floor(Math.random() * from.length)].id : null);
+  }
+  const picked = randPool.find((e) => e.id === randPick) || null;
+  const flip = (setter, v) => setter((prev) => (prev.includes(v) ? prev.filter((x) => x !== v) : [...prev, v]));
 
   function toggleTagFilter(t) {
     setActiveTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
@@ -837,11 +860,15 @@ export default function Home() {
         <button className="quick-pill" onClick={openQuickLookup}>
           🔍 Quick lookup
         </button>
+        <button className="quick-pill" onClick={() => { setRandPick(null); setRandOpen(true); }}>
+          🎲 Surprise me
+        </button>
       </div>
 
       <div className="tabs">
         {["all", "consider", "want", "watching", "watched"].map((s) => (
-          <div key={s} className={`tab ${currentTab === s ? "active" : ""}`} onClick={() => setCurrentTab(s)}>
+          <div key={s} className={`tab ${(s === "all" ? !selectedTabs.length : selectedTabs.includes(s)) ? "active" : ""}`}
+            onClick={() => setSelectedTabs((prev) => (s === "all" ? [] : prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]))}>
             <span className="tab-label">
               {s === "all" ? "All" : s === "consider" ? "Considering" : s === "want" ? "Want to Watch" : s === "watching" ? "Watching" : "Watched"}
             </span>
@@ -945,11 +972,11 @@ export default function Home() {
       </div>
 
       {viewMode === "flat" && (
-        filtered.length === 0 ? <EmptyState tab={currentTab} /> : renderItems(filtered)
+        filtered.length === 0 ? <EmptyState tab={selectedTabs.length === 1 ? selectedTabs[0] : selectedTabs.length ? "mixed" : "all"} /> : renderItems(filtered)
       )}
 
       {viewMode !== "flat" && (
-        filtered.length === 0 ? <EmptyState tab={currentTab} /> :
+        filtered.length === 0 ? <EmptyState tab={selectedTabs.length === 1 ? selectedTabs[0] : selectedTabs.length ? "mixed" : "all"} /> :
           groupBy(viewMode === "genre" ? "genres" : "service").map((group) => (
             <div key={group.key}>
               <div className="shelf-heading">{group.key}</div>
@@ -1014,6 +1041,52 @@ export default function Home() {
           </div>
         );
       })()}
+
+      {randOpen && (
+        <div className="overlay show" onClick={(e) => { if (e.target.classList.contains("overlay")) setRandOpen(false); }}>
+          <div className="sheet">
+            <div className="sheet-header-bar">
+              <h2>🎲 Surprise me</h2>
+              <button className="sheet-close" onClick={() => setRandOpen(false)}>✕ Close</button>
+            </div>
+            <div className="sheet-inner" style={{ paddingBottom: "28px" }}>
+              <label>TV or movie</label>
+              <div className="multichip-row">
+                {[["Either", "Either"], ["Movie", "Movie"], ["TV Show", "TV"]].map(([v, label]) => (
+                  <div key={v} className={`multichip ${randType === v ? "on" : ""}`} onClick={() => setRandType(v)}>{label}</div>
+                ))}
+              </div>
+              <label>Genre (pick any, or none for all)</label>
+              <div className="multichip-row">
+                {["Comedy", "Drama", "Thriller", "Mystery", "Action", "Romance", "Horror", "Documentary", "Family", "Sports"].map((g) => (
+                  <div key={g} className={`multichip ${randGenres.includes(g) ? "on" : ""}`} onClick={() => flip(setRandGenres, g)}>{g}</div>
+                ))}
+              </div>
+              <label>Who is watching</label>
+              <div className="multichip-row">
+                {VIEWERS.map((p) => (
+                  <div key={p} className={`multichip ${randPeople.includes(p) ? "on" : ""}`} onClick={() => flip(setRandPeople, p)}>{p}</div>
+                ))}
+              </div>
+              <button className="btn-full primary" onClick={rollPick} disabled={!randPool.length}>
+                {randPool.length ? `${picked ? "Pick again" : "Pick something"} (${randPool.length} choices)` : "Nothing matches"}
+              </button>
+              {picked && (
+                <div className="archived-row" style={{ marginTop: "14px" }}>
+                  <div>
+                    <div className="archived-title">{picked.title}</div>
+                    <div className="archived-sub">
+                      {[picked.type, picked.year, picked.service, picked.rtScore ? `🍅 ${picked.rtScore}%` : "", (picked.genres || []).join(", ")].filter(Boolean).join(" · ")}
+                    </div>
+                    {picked.description && <div className="archived-sub">{picked.description}</div>}
+                  </div>
+                  <button className="btn-mini primary" style={{ flexShrink: 0 }} onClick={() => { setRandOpen(false); openEdit(picked); }}>Open</button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {archivedOpen && (
         <div className="overlay show" onClick={(e) => { if (e.target.classList.contains("overlay")) setArchivedOpen(false); }}>
@@ -1440,6 +1513,7 @@ function DiscoverRow({ title, items, onPick, onDismiss, onRestore, isOnList }) {
 
 function EmptyState({ tab }) {
   const msg = {
+    mixed: "Nothing matches those choices.",
     all: "Nothing tracked yet. Tap + to add the first thing.",
     consider: "Nothing to weigh in on yet. Add something you're on the fence about.",
     want: "Nothing on the list yet. Tap + to add the next thing you hear about.",
