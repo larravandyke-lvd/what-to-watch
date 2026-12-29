@@ -715,7 +715,12 @@ export default function Home() {
   const untaggedCount = visibleEntries.filter((e) => !(e.tags && e.tags.length)).length;
 
   const services = [...new Set(visibleEntries.map((e) => e.service).filter(Boolean))].sort();
-  const allGenres = [...new Set(visibleEntries.flatMap((e) => e.genres || []))].sort();
+  // "Sports - All" is a filter choice that covers every sports sub-genre.
+  const isSports = (g) => g.startsWith("Sports - ");
+  const genreSet = new Set(visibleEntries.flatMap((e) => e.genres || []));
+  if ([...genreSet].some(isSports)) genreSet.add("Sports - All");
+  const allGenres = [...genreSet].sort();
+  const genrePicked = (g) => filterGenres.includes(g) || (isSports(g) && filterGenres.includes("Sports - All"));
 
   // Watched titles are hidden from All unless shown; a search on All still finds them.
   const mainEntries = showWatched ? visibleEntries : visibleEntries.filter((e) => e.status !== "watched");
@@ -724,7 +729,7 @@ export default function Home() {
     : visibleEntries.filter((e) => e.status === currentTab);
   // Several services or genres can be picked; a title matching any of them shows.
   if (filterServices.length) filtered = filtered.filter((e) => filterServices.includes(e.service));
-  if (filterGenres.length) filtered = filtered.filter((e) => (e.genres || []).some((g) => filterGenres.includes(g)));
+  if (filterGenres.length) filtered = filtered.filter((e) => (e.genres || []).some(genrePicked));
   if (activeTags.length) {
     filtered = filtered.filter((e) => {
       const eTags = e.tags || [];
@@ -766,7 +771,7 @@ export default function Home() {
     filtered.forEach((e) => {
       let keys;
       if (field === "genres") {
-        keys = filterGenres.length ? (e.genres || []).filter((g) => filterGenres.includes(g)) : (e.genres && e.genres.length ? e.genres : ["Uncategorized"]);
+        keys = filterGenres.length ? (e.genres || []).filter(genrePicked) : (e.genres && e.genres.length ? e.genres : ["Uncategorized"]);
       } else {
         keys = [e.service || "Unlisted"];
       }
