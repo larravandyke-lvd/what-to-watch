@@ -10,13 +10,21 @@ const EMPTY_FORM = {
   rtScore: "", rtLink: "", episode: "", notes: "", description: "", watchLink: "",
 };
 
+// Sports is split into "Sports - Football" and "Sports - Others".
+const mergeSports = (genres) => {
+  const football = genres.includes("Sports - Football");
+  const plain = (g) => g === "Sport" || g === "Sports";
+  return [...new Set(genres.filter((g) => !(football && plain(g))).map((g) => (plain(g) ? "Sports - Others" : g)))];
+};
+
 export default function Home() {
   const [entries, setEntries] = useState([]);
   const [currentTab, setCurrentTab] = useState("all");
   const [viewMode, setViewMode] = useState("flat"); // flat | genre | service
   const [layout, setLayout] = useState("tiles"); // tiles | list
-  const [filterService, setFilterService] = useState("");
-  const [filterGenre, setFilterGenre] = useState("");
+  const [filterServices, setFilterServices] = useState([]);
+  const [filterGenres, setFilterGenres] = useState([]);
+  const [showWatched, setShowWatched] = useState(false);
   const [activeTags, setActiveTags] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState("recent"); // alpha | recent
@@ -61,6 +69,10 @@ export default function Home() {
   // Always start at the top — prevents the browser from restoring a scrolled
   // position from a previous visit, which hides the header on reopen.
   useEffect(() => {
+    try { setShowWatched(localStorage.getItem("showWatched") === "1"); } catch {}
+  }, []);
+
+  useEffect(() => {
     if (typeof window !== "undefined" && "scrollRestoration" in window.history) {
       window.history.scrollRestoration = "manual";
     }
@@ -94,7 +106,11 @@ export default function Home() {
     const unsub = onSnapshot(
       collection(db, "entries"),
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const list = snap.docs.map((d) => {
+          const e = { id: d.id, ...d.data() };
+          if (e.genres) e.genres = mergeSports(e.genres);
+          return e;
+        });
         setEntries(list);
         setSyncStatus("Synced across devices");
         // "In Theaters" was removed as a category — migrate any leftover entries back to Want to Watch.
@@ -647,7 +663,13 @@ export default function Home() {
   }
 
   async function moveStatus(id, newStatus) {
-    try { await updateDoc(doc(db, "entries", id), { status: newStatus }); }
+    const patch = { status: newStatus };
+    if (newStatus === "watched") {
+      const e = entries.find((x) => x.id === id);
+      const seen = seenBy({ ...e, status: "watched", watchedBy: null });
+      patch.watchedBy = [...new Set([...((e && e.watchedBy) || []), ...seen])];
+    }
+    try { await updateDoc(doc(db, "entries", id), patch); }
     catch (e) { console.error(e); }
   }
   async function archiveEntry(id) {
@@ -662,6 +684,26 @@ export default function Home() {
     try { await deleteDoc(doc(db, "entries", id)); }
     catch (e) { console.error(e); }
   }
+  // Mark one person as watched (or undo). Stays on the main list until both have.
+  async function toggleSeen(e, person) {
+    const seen = seenBy(e);
+    const next = seen.includes(person) ? seen.filter((p) => p !== person) : [...seen, person];
+    const patch = { watchedBy: next, tags: [...new Set([...(e.tags || []), ...VIEWERS])] };
+    if (VIEWERS.every((p) => next.includes(p))) patch.status = "watched";
+    else if (e.status === "watched") patch.status = "consider";
+    try { await updateDoc(doc(db, "entries", e.id), patch); }
+    catch (err) { console.error(err); }
+  }
+  // One person watched it; put it back on the main list for the other.
+  async function shareWith(e, other) {
+    try {
+      await updateDoc(doc(db, "entries", e.id), {
+        status: "consider",
+        watchedBy: seenBy(e),
+        tags: [...new Set([...(e.tags || []), other])],
+      });
+    } catch (err) { console.error(err); }
+  }
   async function updateEpisode(id, val) {
     try { await updateDoc(doc(db, "entries", id), { episode: val }); }
     catch (e) { console.error(e); }
@@ -675,9 +717,14 @@ export default function Home() {
   const services = [...new Set(visibleEntries.map((e) => e.service).filter(Boolean))].sort();
   const allGenres = [...new Set(visibleEntries.flatMap((e) => e.genres || []))].sort();
 
-  let filtered = currentTab === "all" ? [...visibleEntries] : visibleEntries.filter((e) => e.status === currentTab);
-  if (filterService) filtered = filtered.filter((e) => e.service === filterService);
-  if (filterGenre) filtered = filtered.filter((e) => (e.genres || []).includes(filterGenre));
+  // Watched titles are hidden from All unless shown; a search on All still finds them.
+  const mainEntries = showWatched ? visibleEntries : visibleEntries.filter((e) => e.status !== "watched");
+  let filtered = currentTab === "all"
+    ? (searchQuery.trim() ? [...visibleEntries] : [...mainEntries])
+    : visibleEntries.filter((e) => e.status === currentTab);
+  // Several services or genres can be picked; a title matching any of them shows.
+  if (filterServices.length) filtered = filtered.filter((e) => filterServices.includes(e.service));
+  if (filterGenres.length) filtered = filtered.filter((e) => (e.genres || []).some((g) => filterGenres.includes(g)));
   if (activeTags.length) {
     filtered = filtered.filter((e) => {
       const eTags = e.tags || [];
@@ -703,6 +750,13 @@ export default function Home() {
     return (a.title || "").localeCompare(b.title || "");
   });
 
+  function toggleShowWatched() {
+    setShowWatched((prev) => {
+      try { localStorage.setItem("showWatched", prev ? "0" : "1"); } catch {}
+      return !prev;
+    });
+  }
+
   function toggleTagFilter(t) {
     setActiveTags((prev) => (prev.includes(t) ? prev.filter((x) => x !== t) : [...prev, t]));
   }
@@ -712,9 +766,9 @@ export default function Home() {
     filtered.forEach((e) => {
       let keys;
       if (field === "genres") {
-        keys = filterGenre ? [filterGenre] : (e.genres && e.genres.length ? e.genres : ["Uncategorized"]);
+        keys = filterGenres.length ? (e.genres || []).filter((g) => filterGenres.includes(g)) : (e.genres && e.genres.length ? e.genres : ["Uncategorized"]);
       } else {
-        keys = filterService ? [filterService] : [e.service || "Unlisted"];
+        keys = [e.service || "Unlisted"];
       }
       keys.forEach((k) => {
         if (!groups[k]) groups[k] = [];
@@ -741,6 +795,7 @@ export default function Home() {
       <div className="list">
         {items.map((e, i) => (
           <Card key={e.id} e={e} onEdit={() => openEdit(e, { list: idList, index: i })} onDelete={archiveEntry} onMove={moveStatus}
+            onRemove={removeEntry} onSeen={toggleSeen} onShare={shareWith}
             onEpisode={updateEpisode} onRelated={findRelated} onPickRelated={prefillFromRelated}
             relatedLoadingId={relatedLoadingId}
             logo={serviceLogos[e.service]} />
@@ -786,7 +841,7 @@ export default function Home() {
               {s === "all" ? "All" : s === "consider" ? "Considering" : s === "want" ? "Want to Watch" : s === "watching" ? "Watching" : "Watched"}
             </span>
             <span className="count">
-              ({s === "all" ? visibleEntries.length : visibleEntries.filter((e) => e.status === s).length})
+              ({s === "all" ? mainEntries.length : visibleEntries.filter((e) => e.status === s).length})
             </span>
           </div>
         ))}
@@ -841,16 +896,16 @@ export default function Home() {
             <span className="select-arrow"><svg width="9" height="6" viewBox="0 0 9 6" fill="none"><path d="M1 1L4.5 5L8 1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
           </div>
           <div className="select-wrap">
-            <select className="chip" value={filterService} onChange={(e) => setFilterService(e.target.value)}>
-              <option value="">Service</option>
-              {services.map((s) => <option key={s} value={s}>{s}</option>)}
+            <select className="chip" value="" onChange={(e) => { const v = e.target.value; if (v) setFilterServices((prev) => prev.includes(v) ? prev : [...prev, v]); }}>
+              <option value="">+ Service</option>
+              {services.filter((s) => !filterServices.includes(s)).map((s) => <option key={s} value={s}>{s}</option>)}
             </select>
             <span className="select-arrow"><svg width="9" height="6" viewBox="0 0 9 6" fill="none"><path d="M1 1L4.5 5L8 1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
           </div>
           <div className="select-wrap">
-            <select className="chip" value={filterGenre} onChange={(e) => setFilterGenre(e.target.value)}>
-              <option value="">Genre</option>
-              {allGenres.map((g) => <option key={g} value={g}>{g}</option>)}
+            <select className="chip" value="" onChange={(e) => { const v = e.target.value; if (v) setFilterGenres((prev) => prev.includes(v) ? prev : [...prev, v]); }}>
+              <option value="">+ Genre</option>
+              {allGenres.filter((g) => !filterGenres.includes(g)).map((g) => <option key={g} value={g}>{g}</option>)}
             </select>
             <span className="select-arrow"><svg width="9" height="6" viewBox="0 0 9 6" fill="none"><path d="M1 1L4.5 5L8 1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg></span>
           </div>
@@ -860,9 +915,24 @@ export default function Home() {
             <div key={t} className={`chip ${activeTags.includes(t) ? "active" : ""}`} onClick={() => toggleTagFilter(t)}>{t}</div>
           ))}
         </div>
-        {(filterService || filterGenre || activeTags.length > 0 || searchQuery) && (
+        {(filterServices.length > 0 || filterGenres.length > 0) && (
           <div className="filters-row">
-            <div className="chip clear-chip" onClick={() => { setFilterService(""); setFilterGenre(""); setActiveTags([]); setSearchQuery(""); }}>
+            {filterServices.map((v) => (
+              <div key={"s-" + v} className="chip active" onClick={() => setFilterServices((prev) => prev.filter((x) => x !== v))}>{v} ✕</div>
+            ))}
+            {filterGenres.map((v) => (
+              <div key={"g-" + v} className="chip active" onClick={() => setFilterGenres((prev) => prev.filter((x) => x !== v))}>{v} ✕</div>
+            ))}
+          </div>
+        )}
+        <div className="filters-row">
+          <div className={`chip ${showWatched ? "active" : ""}`} onClick={toggleShowWatched}>
+            {showWatched ? "Hide watched" : "Show watched"}
+          </div>
+        </div>
+        {(filterServices.length > 0 || filterGenres.length > 0 || activeTags.length > 0 || searchQuery) && (
+          <div className="filters-row">
+            <div className="chip clear-chip" onClick={() => { setFilterServices([]); setFilterGenres([]); setActiveTags([]); setSearchQuery(""); }}>
               ✕ Clear filters
             </div>
           </div>
@@ -1165,6 +1235,16 @@ export default function Home() {
                     {relatedLoadingId === editingEntry.id ? "Finding…" : "Find similar"}
                   </button>
                   <button className="btn-mini" onClick={() => { if (window.confirm(`Archive "${editingEntry.title}"? You can restore it later from the Archived list.`)) { archiveEntry(editingId); closeSheet(); } }}>Archive</button>
+                  <button className="btn-mini" onClick={() => { if (window.confirm(`Delete "${editingEntry.title}" forever? This can't be undone.`)) { removeEntry(editingId); closeSheet(); } }}>Delete</button>
+                  {editingEntry.status === "watched" && seenBy(editingEntry).length === 1 ? (
+                    <button className="btn-mini" onClick={() => { shareWith(editingEntry, VIEWERS.find((p) => !seenBy(editingEntry).includes(p))); closeSheet(); }}>
+                      {VIEWERS.find((p) => !seenBy(editingEntry).includes(p))} should consider
+                    </button>
+                  ) : VIEWERS.map((p) => (
+                    <button key={p} className="btn-mini" onClick={() => { toggleSeen(editingEntry, p); closeSheet(); }}>
+                      {seenBy(editingEntry).includes(p) ? `Undo ${p} watched` : `${p} watched`}
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -1369,6 +1449,16 @@ function EmptyState({ tab }) {
   );
 }
 
+const VIEWERS = ["Larra", "Eric"];
+
+// Who has seen it. Older "watched" entries have no watchedBy, so fall back to the tags.
+function seenBy(e) {
+  if (e.watchedBy) return e.watchedBy;
+  if (e.status !== "watched") return [];
+  const tags = e.tags || [];
+  return VIEWERS.filter((p) => tags.includes(p) || tags.includes("Family"));
+}
+
 function rtClass(score) {
   if (score === null || score === undefined || score === "") return "";
   return Number(score) >= 60 ? "rt-fresh" : "rt-rotten";
@@ -1397,13 +1487,14 @@ function Tile({ e, onOpen, logo }) {
         <div className="tile-sub">
           {!logo && <span>{e.service || e.type}</span>}
           {e.episode ? <span>{e.episode}</span> : null}
+          {e.status !== "watched" && seenBy(e).length ? <span>✓ {seenBy(e).join(", ")} watched</span> : null}
         </div>
       </div>
     </div>
   );
 }
 
-function Card({ e, onEdit, onDelete, onMove, onEpisode, onRelated, onPickRelated, logo, relatedLoadingId }) {
+function Card({ e, onEdit, onDelete, onRemove, onSeen, onShare, onMove, onEpisode, onRelated, onPickRelated, logo, relatedLoadingId }) {
   const [epVal, setEpVal] = useState(e.episode || "");
   useEffect(() => setEpVal(e.episode || ""), [e.episode]);
 
@@ -1436,6 +1527,7 @@ function Card({ e, onEdit, onDelete, onMove, onEpisode, onRelated, onPickRelated
           {e.service && (logo ? <img className="service-logo-chip" src={logo} alt={e.service} title={e.service} /> : <span className="tagchip">{e.service}</span>)}
           {(e.genres || []).map((g) => <span key={g} className="tagchip">{g}</span>)}
           {(e.tags || []).map((t) => <span key={t} className="tagchip person">{t}</span>)}
+          {seenBy(e).map((p) => <span key={"seen-" + p} className="tagchip">✓ {p} watched</span>)}
         </div>
 
         {e.status === "watching" && e.type === "TV Show" ? (
@@ -1473,8 +1565,18 @@ function Card({ e, onEdit, onDelete, onMove, onEpisode, onRelated, onPickRelated
           <button className="btn-mini" onClick={() => onRelated(e)} disabled={relatedLoadingId === e.id}>
             {relatedLoadingId === e.id ? "Finding…" : "Find similar"}
           </button>
+          {e.status === "watched" && seenBy(e).length === 1 ? (
+            <button className="btn-mini" onClick={() => onShare(e, VIEWERS.find((p) => !seenBy(e).includes(p)))}>
+              {VIEWERS.find((p) => !seenBy(e).includes(p))} should consider
+            </button>
+          ) : VIEWERS.map((p) => (
+            <button key={p} className="btn-mini" onClick={() => onSeen(e, p)}>
+              {seenBy(e).includes(p) ? `Undo ${p} watched` : `${p} watched`}
+            </button>
+          ))}
           <button className="btn-mini" onClick={() => onEdit(e)}>Edit</button>
           <button className="btn-mini" onClick={() => { if (window.confirm(`Archive "${e.title}"? You can restore it later from the Archived list.`)) onDelete(e.id); }}>Archive</button>
+          <button className="btn-mini" onClick={() => { if (window.confirm(`Delete "${e.title}" forever? This can't be undone.`)) onRemove(e.id); }}>Delete</button>
         </div>
       </div>
     </div>
