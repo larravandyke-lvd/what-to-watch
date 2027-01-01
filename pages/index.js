@@ -39,7 +39,7 @@ export default function Home() {
   const [showWatched, setShowWatched] = useState(false);
   const [activeTags, setActiveTags] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortBy, setSortBy] = useState("shuffle"); // shuffle | recent | alpha
+  const [sortBy, setSortBy] = useState("recent"); // shuffle | recent | alpha
   const [shuffleSeed] = useState(() => Math.random().toString(36).slice(2));
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
