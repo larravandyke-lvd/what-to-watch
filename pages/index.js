@@ -10,6 +10,13 @@ const EMPTY_FORM = {
   rtScore: "", rtLink: "", episode: "", notes: "", description: "", watchLink: "",
 };
 
+// Mixed-up order that holds still until the page is reloaded.
+const shuffleRank = (id, seed) => {
+  let h = 2166136261;
+  for (const c of seed + id) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return h >>> 0;
+};
+
 // Sports is split into "Sports - Football" and "Sports - Others".
 const mergeSports = (genres) => {
   const football = genres.includes("Sports - Football");
@@ -32,7 +39,8 @@ export default function Home() {
   const [showWatched, setShowWatched] = useState(false);
   const [activeTags, setActiveTags] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortBy, setSortBy] = useState("recent"); // alpha | recent
+  const [sortBy, setSortBy] = useState("shuffle"); // shuffle | recent | alpha
+  const [shuffleSeed] = useState(() => Math.random().toString(36).slice(2));
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -756,6 +764,7 @@ export default function Home() {
   }
 
   filtered = [...filtered].sort((a, b) => {
+    if (sortBy === "shuffle") return shuffleRank(a.id, shuffleSeed) - shuffleRank(b.id, shuffleSeed);
     if (sortBy === "recent") return (b.createdAt || 0) - (a.createdAt || 0);
     return (a.title || "").localeCompare(b.title || "");
   });
@@ -922,6 +931,7 @@ export default function Home() {
         <div className="filters-row">
           <div className="select-wrap">
             <select className="chip" value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+              <option value="shuffle">Sort: Shuffled</option>
               <option value="recent">Sort: Recent</option>
               <option value="alpha">Sort: A–Z</option>
             </select>
